@@ -13,14 +13,14 @@ export function loadImage(url: string): Promise<HTMLImageElement> {
   })
 }
 
-const DISPLAY = "Tiny5, monospace"
-const MONO = "'JetBrains Mono', monospace"
-const INK = "#e6f2ff"
-const DIM = "rgba(200, 222, 255, 0.55)"
-const FAINT = "rgba(200, 222, 255, 0.14)"
-const BLUE = "#7cc4ff"
-const GREEN = "#6dffb0"
-const RED = "#ff7a8a"
+export const DISPLAY = "Tiny5, monospace"
+export const MONO = "'JetBrains Mono', monospace"
+export const INK = "#e6f2ff"
+export const DIM = "rgba(200, 222, 255, 0.55)"
+export const FAINT = "rgba(200, 222, 255, 0.14)"
+export const BLUE = "#7cc4ff"
+export const GREEN = "#6dffb0"
+export const RED = "#ff7a8a"
 
 // --- the live record, Nov 17 – Dec 8 2026, from the bot's own settlement records
 /** cumulative profit in units (1 unit = the median stake per market), sampled evenly over the 912 settled markets */
@@ -48,6 +48,44 @@ const LOG = [
   ["SETTLE", "≤38°", "WIN"],
 ]
 
+/** a bracketed panel with a title, the frame every screen's boxes share */
+export function drawFrame(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, title: string, note?: string): void {
+  g.fillStyle = "rgba(10, 20, 38, 0.85)"
+  g.fillRect(x, y, w, h)
+  g.strokeStyle = "rgba(124, 196, 255, 0.22)"
+  g.lineWidth = 1
+  g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+  g.strokeStyle = "rgba(124, 196, 255, 0.85)"
+  g.lineWidth = 2
+  for (const [cx, cy, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
+    g.beginPath(); g.moveTo(cx + dx * 14, cy); g.lineTo(cx, cy); g.lineTo(cx, cy + dy * 14); g.stroke()
+  }
+  g.font = `20px ${DISPLAY}`
+  g.fillStyle = DIM
+  g.textAlign = "left"
+  g.fillText(title, x + 18, y + 30)
+  if (note) {
+    g.font = `12px ${MONO}`
+    g.fillStyle = "rgba(200, 222, 255, 0.35)"
+    g.textAlign = "right"
+    g.fillText(note, x + w - 18, y + 29)
+    g.textAlign = "left"
+  }
+}
+
+/** the screen's backdrop: a dark gradient under a faint grid */
+export function drawBackdrop(g: CanvasRenderingContext2D, W: number, H: number): void {
+  const bg = g.createLinearGradient(0, 0, 0, H)
+  bg.addColorStop(0, "#040912")
+  bg.addColorStop(1, "#071326")
+  g.fillStyle = bg
+  g.fillRect(0, 0, W, H)
+  g.strokeStyle = "rgba(124, 196, 255, 0.045)"
+  g.lineWidth = 1
+  for (let x = 0; x <= W; x += 28) { g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke() }
+  for (let y = 0; y <= H; y += 28) { g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke() }
+}
+
 export class TraderScreen {
   readonly canvas: HTMLCanvasElement
   readonly width = 1400
@@ -64,28 +102,7 @@ export class TraderScreen {
   }
 
   private frame(x: number, y: number, w: number, h: number, title: string, note?: string): void {
-    const g = this.g
-    g.fillStyle = "rgba(10, 20, 38, 0.85)"
-    g.fillRect(x, y, w, h)
-    g.strokeStyle = "rgba(124, 196, 255, 0.22)"
-    g.lineWidth = 1
-    g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-    g.strokeStyle = "rgba(124, 196, 255, 0.85)"
-    g.lineWidth = 2
-    for (const [cx, cy, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) {
-      g.beginPath(); g.moveTo(cx + dx * 14, cy); g.lineTo(cx, cy); g.lineTo(cx, cy + dy * 14); g.stroke()
-    }
-    g.font = `20px ${DISPLAY}`
-    g.fillStyle = DIM
-    g.textAlign = "left"
-    g.fillText(title, x + 18, y + 30)
-    if (note) {
-      g.font = `12px ${MONO}`
-      g.fillStyle = "rgba(200, 222, 255, 0.35)"
-      g.textAlign = "right"
-      g.fillText(note, x + w - 18, y + 29)
-      g.textAlign = "left"
-    }
+    drawFrame(this.g, x, y, w, h, title, note)
   }
 
   /** `t` in seconds; the record's curve draws itself in over its first two seconds on screen */
@@ -95,15 +112,7 @@ export class TraderScreen {
     const g = this.g
     const W = this.width, H = this.height
 
-    const bg = g.createLinearGradient(0, 0, 0, H)
-    bg.addColorStop(0, "#040912")
-    bg.addColorStop(1, "#071326")
-    g.fillStyle = bg
-    g.fillRect(0, 0, W, H)
-    g.strokeStyle = "rgba(124, 196, 255, 0.045)"
-    g.lineWidth = 1
-    for (let x = 0; x <= W; x += 28) { g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke() }
-    for (let y = 0; y <= H; y += 28) { g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke() }
+    drawBackdrop(g, W, H)
 
     // header
     g.font = `40px ${DISPLAY}`

@@ -4,6 +4,7 @@ import "./site.css"
 import globeShot from "./img/weather-globe.jpg"
 import { clamp } from "./math"
 import { PROJECT_AT, Scene } from "./scene"
+import { NbaScreen } from "./nbaScreen"
 import { TraderScreen, loadImage } from "./textures"
 
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -13,7 +14,7 @@ const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel)
 
 const fill = $<HTMLDivElement>("#loader-fill")
 let done = 0
-const TASKS = 3
+const TASKS = 5
 const step = (): void => { done++; fill.style.width = `${Math.round((done / TASKS) * 100)}%` }
 const track = <T>(p: Promise<T>): Promise<T | null> => p.then((v) => (step(), v), () => (step(), null))
 const shown = performance.now()
@@ -22,6 +23,7 @@ const shown = performance.now()
 
 let scene: Scene | null = null
 let trader: TraderScreen | null = null
+let nba: NbaScreen | null = null
 try {
   scene = new Scene($<HTMLCanvasElement>("#scene"), calm)
 } catch {
@@ -31,11 +33,13 @@ try {
 const fonts = track(Promise.all([document.fonts.load("40px Tiny5"), document.fonts.load("20px 'JetBrains Mono'")]))
 const shot = track(loadImage(globeShot))
 const bot = track(fonts.then(() => new TraderScreen()))
+const court = track(fonts.then(() => new NbaScreen()))
 
 // late assets still reach the scene, but the page never waits on them for more than LOADER_MAX ms
 const LOADER_MAX = 5000
 shot.then((img) => { if (img) scene?.setTexture(0, img) })
 bot.then((canvas) => { if (canvas) { trader = canvas; scene?.setTexture(1, canvas.canvas) } })
+court.then((canvas) => { if (canvas) { nba = canvas; scene?.setTexture(2, canvas.canvas) } })
 
 let revealed = false
 function reveal(): void {
@@ -45,7 +49,7 @@ function reveal(): void {
   document.body.classList.remove("is-loading")
   revealVisible()
 }
-Promise.all([shot, bot]).then(() => {
+Promise.all([shot, bot, court]).then(() => {
   step()
   const wait = Math.max(0, 900 - (performance.now() - shown))
   setTimeout(reveal, calm ? 0 : wait)
@@ -165,6 +169,7 @@ let lastY = window.scrollY
 let velocity = 0
 let last = performance.now()
 let lastDraw = 0
+let lastCourt = 0
 
 function tick(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000)
@@ -185,12 +190,18 @@ function tick(now: number): void {
   mouseSpeed += (clamp(mouseMoved / Math.max(dt, 1e-3) / 2, 0, 1) - mouseSpeed) * Math.min(1, dt * 4)
   mouseMoved = 0
 
-  setActive(target < (PROJECT_AT[0] + PROJECT_AT[1]) / 2 ? 0 : 1)
-  // the trader's screen is animated: redrawn about ten times a second while it can be seen
-  if (trader && scene && story > PROJECT_AT[1] - 1 && story < PROJECT_AT[1] + 0.9 && now - lastDraw > 100) {
+  setActive(PROJECT_AT.reduce((best, at, i) => (Math.abs(target - at) < Math.abs(target - PROJECT_AT[best]) ? i : best), 0))
+  // the trader's and the court's screens are animated: redrawn while they can be seen, the court's more smoothly
+  const near = (i: number): boolean => story > PROJECT_AT[i] - 0.55 && story < PROJECT_AT[i] + 0.55
+  if (trader && scene && near(1) && now - lastDraw > 100) {
     lastDraw = now
     trader.draw(now / 1000)
     scene.updateTexture(1, trader.canvas)
+  }
+  if (nba && scene && near(2) && now - lastCourt > 50) {
+    lastCourt = now
+    nba.draw(now / 1000)
+    scene.updateTexture(2, nba.canvas)
   }
   scene?.render({ story, velocity, pointer, mouse, mouseSpeed })
   requestAnimationFrame(tick)

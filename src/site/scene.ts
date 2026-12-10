@@ -450,8 +450,9 @@ export type SceneInput = {
 const EYE: Vec3[] = [[0, 175, 90], [0, 50, -30], [0, 40, -190], [0, 9, -330], [0, 5, -430]]
 const LOOK: Vec3[] = [[0, 0, -190], [0, 28, -250], [0, 33, -420], [0, 14, -560], [0, 150, -560]]
 
-/** the story position each project screen is centred at */
-export const PROJECT_AT = [1.28, 1.78]
+/** the story position each project screen is centred at, and the story steps between one and the next */
+export const PROJECT_AT = [1.2, 1.53, 1.86]
+const PROJECT_GAP = 0.33
 
 export class Scene {
   private gl: WebGL2RenderingContext
@@ -688,7 +689,7 @@ export class Scene {
     PROJECT_AT.forEach((at, i) => {
       const tx = this.textures[i]
       if (!tx) return
-      const raw = (input.story - at) / 0.5
+      const raw = (input.story - at) / PROJECT_GAP
       if (Math.abs(raw) > 1.6) return
       // hold still around its centre, then travel
       const k = Math.sign(raw) * Math.max(Math.abs(raw) - 0.2, 0) / 0.8

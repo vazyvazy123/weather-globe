@@ -51,3 +51,13 @@ describe("the app manifest", () => {
     expect(headers).toMatch(/^\/site\.webmanifest\s*\n\s+Content-Type: application\/manifest\+json\s*$/m)
   })
 })
+
+describe("the selected work", () => {
+  test("has a screen in the scene for each project on the page", async () => {
+    const { PROJECT_AT } = await import("../src/site/scene")
+    const listed = home.match(/<li data-project="\d+"/g) ?? []
+    const articles = home.match(/<article id="project-\d+"/g) ?? []
+    expect(listed).toHaveLength(PROJECT_AT.length)
+    expect(articles).toHaveLength(PROJECT_AT.length)
+  })
+})

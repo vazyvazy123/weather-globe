@@ -100,7 +100,7 @@ main { position: relative; z-index: 10; text-shadow: 0 0 10px rgba(0, 4, 12, 0.8
 @keyframes nudge { 50% { transform: translateY(4px); } }
 
 /* selected work: the section is tall, its content stays put while the scene flies the project screens past */
-.work { position: relative; height: 260vh; }
+.work { position: relative; height: 340vh; }
 .work-sticky {
   position: sticky; top: 0; height: 100vh; height: 100svh;
   display: grid; grid-template-columns: minmax(0, 340px) 1fr minmax(0, 340px); align-items: center;
