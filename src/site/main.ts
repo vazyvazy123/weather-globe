@@ -32,17 +32,25 @@ const fonts = track(Promise.all([document.fonts.load("40px Tiny5"), document.fon
 const shot = track(loadImage(globeShot))
 const bot = track(fonts.then(() => new TraderScreen()))
 
-Promise.all([shot, bot]).then(([img, canvas]) => {
-  if (img) scene?.setTexture(0, img)
-  if (canvas) { trader = canvas; scene?.setTexture(1, canvas.canvas) }
+// late assets still reach the scene, but the page never waits on them for more than LOADER_MAX ms
+const LOADER_MAX = 5000
+shot.then((img) => { if (img) scene?.setTexture(0, img) })
+bot.then((canvas) => { if (canvas) { trader = canvas; scene?.setTexture(1, canvas.canvas) } })
+
+let revealed = false
+function reveal(): void {
+  if (revealed) return
+  revealed = true
+  document.body.classList.add("loaded")
+  document.body.classList.remove("is-loading")
+  revealVisible()
+}
+Promise.all([shot, bot]).then(() => {
   step()
   const wait = Math.max(0, 900 - (performance.now() - shown))
-  setTimeout(() => {
-    document.body.classList.add("loaded")
-    document.body.classList.remove("is-loading")
-    revealVisible()
-  }, calm ? 0 : wait)
+  setTimeout(reveal, calm ? 0 : wait)
 })
+setTimeout(reveal, LOADER_MAX)
 
 // ------------------------------------------------------------------------------------------------------------ scroll → story
 

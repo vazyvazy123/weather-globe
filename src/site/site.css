@@ -66,7 +66,10 @@ h1, h2, h3, p { margin: 0; font-weight: 400; }
   display: grid; place-content: center; justify-items: center; gap: 10px;
   background: #000;
   transition: opacity 0.6s ease, visibility 0.6s;
+  /* fail open: if the script never runs, the loader still clears on its own */
+  animation: loader-failsafe 0.6s ease 8s forwards;
 }
+@keyframes loader-failsafe { to { opacity: 0; visibility: hidden; } }
 .loader-word { font-family: var(--display); font-size: 30px; letter-spacing: 0.06em; color: #dff4ff; text-shadow: -1px 0 rgba(255, 60, 90, 0.7), 1px 0 rgba(60, 200, 255, 0.7); }
 .loader-track { width: 150px; height: 7px; border: 1px solid rgba(223, 244, 255, 0.8); border-radius: 4px; padding: 1px; }
 .loader-fill { height: 100%; width: 0%; background: #dff4ff; border-radius: 2px; transition: width 0.25s ease; }

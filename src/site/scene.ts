@@ -310,7 +310,9 @@ function buffer(gl: WebGL2RenderingContext, data: Float32Array, target: number =
   return b
 }
 
-/** a unit box standing on y = 0 (x and z from −½ to ½, y from 0 to 1): positions and normals, 36 vertices */
+const BOX_VERTICES = 30
+
+/** a unit box standing on y = 0 (x and z from −½ to ½, y from 0 to 1): positions and normals, 30 vertices (five faces: the bottom is never seen) */
 function boxGeometry(): Float32Array {
   const faces: Array<[Vec3, Vec3, Vec3]> = [
     [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
@@ -574,7 +576,7 @@ export class Scene {
     gl.uniform3fv(this.city.u("u_eye"), eye)
     gl.uniform1f(this.city.u("u_time"), t)
     gl.bindVertexArray(this.cityVao)
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, this.cityCount)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, BOX_VERTICES, this.cityCount)
     gl.disable(gl.CULL_FACE)
 
     // dust, added on
