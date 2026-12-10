@@ -90,7 +90,7 @@ main { position: relative; z-index: 10; text-shadow: 0 0 10px rgba(0, 4, 12, 0.8
 /* hero */
 .hero { display: grid; grid-template-columns: 1fr minmax(0, 360px); align-items: center; gap: 24px; }
 .hero h1 { font-family: var(--display); font-size: clamp(44px, 7.4vw, 112px); line-height: 0.92; letter-spacing: 0.01em; text-shadow: 0 0 24px rgba(140, 200, 255, 0.35); }
-.hero-meta { display: flex; justify-content: space-between; max-width: 15em; margin-top: 10px; color: var(--ink-dim); font-size: 11px; }
+.hero-meta { display: flex; justify-content: space-between; gap: 2em; max-width: 24em; margin-top: 10px; color: var(--ink-dim); font-size: 11px; }
 .hero-pitch { font-size: 13px; line-height: 1.6; text-align: justify; text-align-last: left; }
 .scroll-cue { position: absolute; left: 50%; bottom: var(--pad); transform: translateX(-50%); color: var(--ink-dim); font-size: 11px; letter-spacing: 0.2em; }
 .scroll-cue span { display: inline-block; animation: nudge 1.8s ease-in-out infinite; }

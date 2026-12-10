@@ -219,6 +219,8 @@ in vec2 v_uv;
 uniform sampler2D u_scene;
 uniform vec2 u_res;
 uniform float u_time, u_vel, u_calm, u_fade;
+uniform vec2 u_mouse;
+uniform float u_mouseSpeed;
 out vec4 o;
 ${HASH_GLSL}
 vec2 barrel(vec2 uv, float k) {
@@ -228,7 +230,14 @@ vec2 barrel(vec2 uv, float k) {
 }
 void main() {
   float v = clamp(u_vel, 0.0, 1.0) * (1.0 - u_calm);
-  vec2 uv = barrel(v_uv, 0.06);
+  // around the pointer the glass swells very slightly, like a lens held over it, and ripples faintly as it moves
+  float aspect = u_res.x / u_res.y;
+  vec2 dm = (v_uv - u_mouse) * vec2(aspect, 1.0);
+  float r = length(dm);
+  float lens = exp(-r * r / 0.018) * (1.0 - u_calm);
+  vec2 sv = v_uv - (v_uv - u_mouse) * lens * 0.05;
+  sv += normalize(dm + 1e-5) / vec2(aspect, 1.0) * sin(r * 70.0 - u_time * 5.0) * lens * u_mouseSpeed * 0.0025;
+  vec2 uv = barrel(sv, 0.06);
   uv = mix(vec2(0.5), uv, 0.96);
 
   // tearing: bands of rows slide sideways; there are a few always, many when the page is scrolled fast
@@ -241,7 +250,7 @@ void main() {
   uv.x += (tear + roll) * (1.0 - u_calm * 0.85);
 
   vec2 dir = (uv - 0.5);
-  float ca = 0.0016 + v * 0.008;
+  float ca = 0.0016 + v * 0.008 + lens * 0.004;
   vec3 col;
   col.r = texture(u_scene, uv + dir * ca).r;
   col.g = texture(u_scene, uv).g;
@@ -260,6 +269,8 @@ void main() {
 
   // scanlines, grain, vignette
   col *= 0.9 + 0.1 * sin(v_uv.y * u_res.y * 1.5708);
+  // a faint cool light under the pointer
+  col += vec3(0.35, 0.6, 1.0) * lens * 0.045;
   col += (hash(v_uv * u_res + fract(u_time) * 100.0) - 0.5) * 0.06;
   vec2 e = v_uv * (1.0 - v_uv);
   col *= pow(e.x * e.y * 16.0, 0.22);
@@ -346,8 +357,11 @@ export type SceneInput = {
   story: number
   /** how fast the page is scrolling, 0 to 1 */
   velocity: number
-  /** the pointer, −1 to 1 each way */
+  /** the pointer, −1 to 1 each way (smoothed, for the camera) */
   pointer: [number, number]
+  /** the pointer on the screen, 0 to 1 each way from the bottom left, trailing it a little; and how fast it moves, 0 to 1 */
+  mouse: [number, number]
+  mouseSpeed: number
 }
 
 /** where the camera is at each whole story step, and what it looks at */
@@ -473,6 +487,16 @@ export class Scene {
     this.textures[i] = { tex, aspect: src.width / src.height }
   }
 
+  /** draws a project screen's picture again (the trader's screen is animated) */
+  updateTexture(i: number, src: TexImageSource): void {
+    const tx = this.textures[i]
+    if (!tx) return
+    const gl = this.gl
+    gl.bindTexture(gl.TEXTURE_2D, tx.tex)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, src)
+    gl.generateMipmap(gl.TEXTURE_2D)
+  }
+
   resize(): void {
     const gl = this.gl
     this.dpr = Math.min(window.devicePixelRatio || 1, 1.5)
@@ -586,7 +610,7 @@ export class Scene {
       if (Math.abs(raw) > 1.6) return
       // hold still around its centre, then travel
       const k = Math.sign(raw) * Math.max(Math.abs(raw) - 0.2, 0) / 0.8
-      let width = Math.min(visW * (aspect < 0.9 ? 0.92 : 0.5), visH * 0.7 * tx.aspect)
+      let width = Math.min(visW * (aspect < 0.9 ? 0.92 : 0.44), visH * 0.7 * tx.aspect)
       const height = width / tx.aspect
       if (aspect < 0.9) width = Math.min(width, visW * 0.92)
       const yOff = (aspect < 0.9 ? visH * 0.06 : 0) + k * visH * 0.95
@@ -617,6 +641,8 @@ export class Scene {
     gl.uniform1f(this.post.u("u_vel"), input.velocity)
     gl.uniform1f(this.post.u("u_calm"), this.calm ? 1 : 0)
     gl.uniform1f(this.post.u("u_fade"), this.fade)
+    gl.uniform2f(this.post.u("u_mouse"), input.mouse[0], input.mouse[1])
+    gl.uniform1f(this.post.u("u_mouseSpeed"), input.mouseSpeed)
     gl.bindVertexArray(this.quadVao)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
     gl.bindVertexArray(null)

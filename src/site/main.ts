@@ -4,7 +4,7 @@ import "./site.css"
 import globeShot from "./img/weather-globe.jpg"
 import { clamp } from "./math"
 import { PROJECT_AT, Scene } from "./scene"
-import { botScreen, loadImage } from "./textures"
+import { TraderScreen, loadImage } from "./textures"
 
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T
@@ -21,6 +21,7 @@ const shown = performance.now()
 // ------------------------------------------------------------------------------------------------------------ the scene
 
 let scene: Scene | null = null
+let trader: TraderScreen | null = null
 try {
   scene = new Scene($<HTMLCanvasElement>("#scene"), calm)
 } catch {
@@ -29,11 +30,11 @@ try {
 
 const fonts = track(Promise.all([document.fonts.load("40px Tiny5"), document.fonts.load("20px 'JetBrains Mono'")]))
 const shot = track(loadImage(globeShot))
-const bot = track(fonts.then(() => botScreen()))
+const bot = track(fonts.then(() => new TraderScreen()))
 
 Promise.all([shot, bot]).then(([img, canvas]) => {
   if (img) scene?.setTexture(0, img)
-  if (canvas) scene?.setTexture(1, canvas)
+  if (canvas) { trader = canvas; scene?.setTexture(1, canvas.canvas) }
   step()
   const wait = Math.max(0, 900 - (performance.now() - shown))
   setTimeout(() => {
@@ -134,15 +135,28 @@ function revealVisible(): void {
 
 const pointer: [number, number] = [0, 0]
 const pointerAim: [number, number] = [0, 0]
+// the lens under the pointer starts off screen, and only follows a mouse (not a finger)
+const mouse: [number, number] = [-1, -1]
+const mouseAim: [number, number] = [-1, -1]
+let mouseSpeed = 0
+let mouseMoved = 0
 window.addEventListener("pointermove", (e) => {
   pointerAim[0] = (e.clientX / window.innerWidth) * 2 - 1
   pointerAim[1] = (e.clientY / window.innerHeight) * 2 - 1
+  if (e.pointerType !== "mouse") return
+  const x = e.clientX / window.innerWidth, y = 1 - e.clientY / window.innerHeight
+  if (mouseAim[0] < 0) { mouse[0] = x; mouse[1] = y }
+  mouseMoved += Math.hypot(x - mouseAim[0], y - mouseAim[1])
+  mouseAim[0] = x
+  mouseAim[1] = y
 }, { passive: true })
+document.addEventListener("pointerleave", () => { mouseAim[0] = mouseAim[1] = -1; mouse[0] = mouse[1] = -1 })
 
 let story = storyAt(window.scrollY)
 let lastY = window.scrollY
 let velocity = 0
 let last = performance.now()
+let lastDraw = 0
 
 function tick(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000)
@@ -156,8 +170,21 @@ function tick(now: number): void {
   pointer[0] += (pointerAim[0] - pointer[0]) * Math.min(1, dt * 3)
   pointer[1] += (pointerAim[1] - pointer[1]) * Math.min(1, dt * 3)
 
+  if (mouseAim[0] >= 0) {
+    mouse[0] += (mouseAim[0] - mouse[0]) * Math.min(1, dt * 6)
+    mouse[1] += (mouseAim[1] - mouse[1]) * Math.min(1, dt * 6)
+  }
+  mouseSpeed += (clamp(mouseMoved / Math.max(dt, 1e-3) / 2, 0, 1) - mouseSpeed) * Math.min(1, dt * 4)
+  mouseMoved = 0
+
   setActive(target < (PROJECT_AT[0] + PROJECT_AT[1]) / 2 ? 0 : 1)
-  scene?.render({ story, velocity, pointer })
+  // the trader's screen is animated: redrawn about ten times a second while it can be seen
+  if (trader && scene && story > PROJECT_AT[1] - 1 && story < PROJECT_AT[1] + 0.9 && now - lastDraw > 100) {
+    lastDraw = now
+    trader.draw(now / 1000)
+    scene.updateTexture(1, trader.canvas)
+  }
+  scene?.render({ story, velocity, pointer, mouse, mouseSpeed })
   requestAnimationFrame(tick)
 }
 requestAnimationFrame(tick)
