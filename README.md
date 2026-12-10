@@ -1,6 +1,6 @@
 # Weather Globe
 
-**Live: [josephsalhi.com](https://josephsalhi.com/)**
+**Live: [josephsalhi.com/globe](https://josephsalhi.com/globe/)** (the rest of [josephsalhi.com](https://josephsalhi.com/) is my portfolio, built from `index.html` and `src/site/`)
 
 ![Weather Globe: live satellite clouds, day and night, city temperatures and the ISS](docs/screenshot.png)
 

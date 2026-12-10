@@ -1,0 +1,163 @@
+// josephsalhi.com: the loader, the scroll that drives the scene, the work index and the text that decodes into view.
+
+import "./site.css"
+import globeShot from "./img/weather-globe.jpg"
+import { clamp } from "./math"
+import { PROJECT_AT, Scene } from "./scene"
+import { botScreen, loadImage } from "./textures"
+
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T
+
+// ------------------------------------------------------------------------------------------------------------ the loader
+
+const fill = $<HTMLDivElement>("#loader-fill")
+let done = 0
+const TASKS = 3
+const step = (): void => { done++; fill.style.width = `${Math.round((done / TASKS) * 100)}%` }
+const track = <T>(p: Promise<T>): Promise<T | null> => p.then((v) => (step(), v), () => (step(), null))
+const shown = performance.now()
+
+// ------------------------------------------------------------------------------------------------------------ the scene
+
+let scene: Scene | null = null
+try {
+  scene = new Scene($<HTMLCanvasElement>("#scene"), calm)
+} catch {
+  document.documentElement.classList.add("no-webgl")
+}
+
+const fonts = track(Promise.all([document.fonts.load("40px Tiny5"), document.fonts.load("20px 'JetBrains Mono'")]))
+const shot = track(loadImage(globeShot))
+const bot = track(fonts.then(() => botScreen()))
+
+Promise.all([shot, bot]).then(([img, canvas]) => {
+  if (img) scene?.setTexture(0, img)
+  if (canvas) scene?.setTexture(1, canvas)
+  step()
+  const wait = Math.max(0, 900 - (performance.now() - shown))
+  setTimeout(() => {
+    document.body.classList.add("loaded")
+    document.body.classList.remove("is-loading")
+    revealVisible()
+  }, calm ? 0 : wait)
+})
+
+// ------------------------------------------------------------------------------------------------------------ scroll → story
+
+const work = $<HTMLElement>("#work")
+const about = $<HTMLElement>("#about")
+const contact = $<HTMLElement>("#contact")
+
+/** the scroll position as story steps: 0 the top, 1 the work starts, 2 it ends, 3 about, 4 the closer */
+function storyAt(y: number): number {
+  const vh = window.innerHeight
+  const max = Math.max(1, document.documentElement.scrollHeight - vh)
+  const w0 = work.offsetTop
+  const w1 = w0 + work.offsetHeight - vh
+  const a = about.offsetTop
+  const c = Math.min(contact.offsetTop, max)
+  const seg = (y0: number, y1: number, s0: number): number => s0 + clamp((y - y0) / Math.max(1, y1 - y0), 0, 1)
+  if (y < w0) return seg(0, w0, 0)
+  if (y < w1) return seg(w0, w1, 1)
+  if (y < a) return seg(w1, a, 2)
+  return seg(a, c, 3)
+}
+
+/** the scroll position at which a story step is reached (for the work index's links) */
+function scrollFor(story: number): number {
+  const vh = window.innerHeight
+  const w0 = work.offsetTop
+  const w1 = w0 + work.offsetHeight - vh
+  return w0 + (story - 1) * (w1 - w0)
+}
+
+// ------------------------------------------------------------------------------------------------------------ the work index
+
+const listItems = Array.from(document.querySelectorAll<HTMLLIElement>(".work-list li"))
+const projects = Array.from(document.querySelectorAll<HTMLElement>(".project"))
+let active = -1
+function setActive(i: number): void {
+  if (i === active) return
+  active = i
+  for (const el of [...listItems, ...projects]) el.classList.toggle("is-active", Number(el.dataset.project) === i)
+}
+listItems.forEach((li, i) => {
+  li.querySelector("a")?.addEventListener("click", (e) => {
+    e.preventDefault()
+    window.scrollTo({ top: scrollFor(PROJECT_AT[i]), behavior: calm ? "auto" : "smooth" })
+  })
+})
+
+// ------------------------------------------------------------------------------------------------------------ decoding text
+
+const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&*+=<>/"
+function scramble(el: HTMLElement): void {
+  const text = el.dataset.text ?? el.textContent ?? ""
+  el.dataset.text = text
+  if (calm) { el.textContent = text; return }
+  el.setAttribute("aria-label", text)
+  const t0 = performance.now()
+  const dur = 650 + text.length * 8
+  const frame = (): void => {
+    const p = (performance.now() - t0) / dur
+    let out = ""
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]
+      const at = (i / text.length) * 0.7
+      out += ch === " " || ch === "\n" || p > at + 0.3 ? ch : p > at ? GLYPHS[(Math.random() * GLYPHS.length) | 0] : " "
+    }
+    el.textContent = out
+    if (p < 1) requestAnimationFrame(frame)
+    else { el.textContent = text; el.removeAttribute("aria-label") }
+  }
+  requestAnimationFrame(frame)
+}
+
+const pending = new Set(document.querySelectorAll<HTMLElement>("[data-scramble]"))
+const io = new IntersectionObserver((entries) => {
+  if (!document.body.classList.contains("loaded")) return
+  for (const e of entries) {
+    const el = e.target as HTMLElement
+    if (e.isIntersecting && pending.has(el)) { pending.delete(el); scramble(el); io.unobserve(el) }
+  }
+}, { threshold: 0.4 })
+pending.forEach((el) => io.observe(el))
+function revealVisible(): void {
+  for (const el of pending) {
+    const r = el.getBoundingClientRect()
+    if (r.bottom > 0 && r.top < window.innerHeight) { pending.delete(el); scramble(el); io.unobserve(el) }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------ the loop
+
+const pointer: [number, number] = [0, 0]
+const pointerAim: [number, number] = [0, 0]
+window.addEventListener("pointermove", (e) => {
+  pointerAim[0] = (e.clientX / window.innerWidth) * 2 - 1
+  pointerAim[1] = (e.clientY / window.innerHeight) * 2 - 1
+}, { passive: true })
+
+let story = storyAt(window.scrollY)
+let lastY = window.scrollY
+let velocity = 0
+let last = performance.now()
+
+function tick(now: number): void {
+  const dt = Math.min(0.1, (now - last) / 1000)
+  last = now
+  const y = window.scrollY
+  const speed = Math.abs(y - lastY) / Math.max(dt, 1e-3)
+  lastY = y
+  velocity += (clamp(speed / 4000, 0, 1) - velocity) * Math.min(1, dt * 5)
+  const target = storyAt(y)
+  story += (target - story) * (calm ? 1 : Math.min(1, dt * 5))
+  pointer[0] += (pointerAim[0] - pointer[0]) * Math.min(1, dt * 3)
+  pointer[1] += (pointerAim[1] - pointer[1]) * Math.min(1, dt * 3)
+
+  setActive(target < (PROJECT_AT[0] + PROJECT_AT[1]) / 2 ? 0 : 1)
+  scene?.render({ story, velocity, pointer })
+  requestAnimationFrame(tick)
+}
+requestAnimationFrame(tick)

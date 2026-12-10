@@ -389,7 +389,7 @@ export function App() {
   return (
     <div className="app">
       <header className="bar">
-        <h1>Weather Globe</h1>
+        <h1><a href="/" title="Back to josephsalhi.com">Weather Globe</a></h1>
         <button ref={musicChip} type="button" className={`chip chip-music${musicMode ? " on" : ""}`} aria-pressed={musicMode} onClick={() => setMusicMode((v) => !v)}
           title="Songs from around the world">♪ Music</button>
         <nav className="tools" aria-label="Globe controls">

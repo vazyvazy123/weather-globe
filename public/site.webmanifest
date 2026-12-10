@@ -3,7 +3,7 @@
   "name": "Weather Globe",
   "short_name": "Weather Globe",
   "description": "A live 3D globe of the weather: satellite clouds, day and night, wind, city temperatures, the ISS and world music.",
-  "start_url": "/",
+  "start_url": "/globe/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#04061a",

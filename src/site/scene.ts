@@ -1,0 +1,624 @@
+// The portfolio's backdrop: a night city of towers in blue fog that the camera flies over and then down into as the page
+// scrolls, two curved project screens that swing past in front of it, and a CRT/VHS pass over the whole frame
+// (barrel curve, colour fringes, scanlines, grain, and tearing that grows with scroll speed). Hand-written WebGL2.
+
+import { type Vec3, basis, clamp, multiply, perspective, rng, smoothstep, spline, view } from "./math"
+
+// ---------------------------------------------------------------------------------------------------------------- shaders
+
+const SKY_GLSL = /* glsl */ `
+vec3 sky(vec3 d) {
+  vec3 top = vec3(0.008, 0.014, 0.035);
+  vec3 horizon = vec3(0.09, 0.19, 0.33);
+  vec3 col = mix(horizon, top, smoothstep(-0.05, 0.55, d.y));
+  vec3 L = normalize(vec3(0.0, 0.12, -1.0));
+  float g = max(dot(d, L), 0.0);
+  col += vec3(0.35, 0.62, 0.95) * (pow(g, 6.0) * 0.45 + pow(g, 60.0) * 0.9);
+  return col;
+}
+`
+
+const HASH_GLSL = /* glsl */ `
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+`
+
+const SKY_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec2 a_pos;
+uniform vec3 u_right, u_up, u_fwd;
+uniform vec2 u_tan;
+out vec3 v_dir;
+void main() {
+  v_dir = u_fwd + a_pos.x * u_tan.x * u_right + a_pos.y * u_tan.y * u_up;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}`
+
+const SKY_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec3 v_dir;
+out vec4 o;
+${SKY_GLSL}
+${HASH_GLSL}
+void main() {
+  vec3 d = normalize(v_dir);
+  vec3 col = sky(d);
+  // a few stars, high up
+  vec2 sp = vec2(atan(d.x, -d.z), d.y) * 220.0;
+  float s = step(0.9965, hash(floor(sp))) * smoothstep(0.15, 0.6, d.y);
+  col += vec3(0.7, 0.85, 1.0) * s * 0.6;
+  o = vec4(col, 1.0);
+}`
+
+const CITY_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec4 a_box;   // x, z, width, depth
+layout(location = 3) in vec2 a_hs;    // height, seed
+uniform mat4 u_vp;
+out vec3 v_world, v_local, v_nrm;
+out float v_seed, v_h;
+void main() {
+  vec3 size = vec3(a_box.z, a_hs.x, a_box.w);
+  vec3 p = vec3(a_pos.x * size.x + a_box.x, a_pos.y * size.y, a_pos.z * size.z + a_box.y);
+  v_world = p;
+  v_local = (a_pos + vec3(0.5, 0.0, 0.5)) * size;
+  v_nrm = a_nrm;
+  v_seed = a_hs.y;
+  v_h = a_hs.x;
+  gl_Position = u_vp * vec4(p, 1.0);
+}`
+
+const CITY_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec3 v_world, v_local, v_nrm;
+in float v_seed, v_h;
+uniform vec3 u_eye;
+uniform float u_time;
+out vec4 o;
+${SKY_GLSL}
+${HASH_GLSL}
+void main() {
+  vec3 n = normalize(v_nrm);
+  vec3 base = vec3(0.075, 0.105, 0.17);
+  float diff = max(dot(n, normalize(vec3(-0.35, 0.8, 0.45))), 0.0) * 0.35 + 0.22;
+  // the glow at the end of the avenue lights the faces that look down it
+  float rim = max(dot(n, vec3(0.0, 0.0, -1.0)), 0.0) * 0.18 + max(-sign(v_world.x) * n.x, 0.0) * 0.12;
+  float hgrad = mix(0.7, 1.25, clamp(v_local.y / max(v_h, 1.0), 0.0, 1.0));
+  vec3 col = base * (diff + rim) * hgrad;
+
+  // windows on the walls
+  if (abs(n.y) < 0.5) {
+    float u = abs(n.x) > 0.5 ? v_local.z : v_local.x;
+    vec2 c = vec2(u, v_local.y - 1.5) / vec2(2.1, 2.7);
+    vec2 f = fract(c);
+    vec2 id = floor(c);
+    float win = step(0.22, f.x) * step(f.x, 0.72) * step(0.28, f.y) * step(f.y, 0.78) * step(0.0, c.y);
+    float face = n.x * 3.1 + n.z * 7.3;
+    float h1 = hash(id + v_seed * 31.7 + face);
+    float lit = step(0.93, h1);
+    // a few windows flicker on and off
+    lit *= step(0.04, fract(h1 * 91.3 + floor(u_time * 0.25 + h1 * 13.0) * 0.37)) ;
+    vec3 warm = vec3(0.95, 0.8, 0.6), cool = vec3(0.62, 0.8, 1.0);
+    vec3 wc = mix(cool, warm, step(0.75, hash(id.yx + v_seed)));
+    col = mix(col, col * 0.55, win);
+    col += wc * win * lit * 0.9;
+  } else {
+    col *= 1.35;
+  }
+
+  float d = length(v_world - u_eye);
+  float fog = 1.0 - exp(-pow(d * 0.0048, 2.0));
+  vec3 fc = sky(normalize(v_world - u_eye)) * 0.95;
+  o = vec4(mix(col, fc, fog), 1.0);
+}`
+
+const GROUND_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec2 a_pos;
+uniform mat4 u_vp;
+out vec3 v_world;
+void main() {
+  v_world = vec3(a_pos.x, 0.0, a_pos.y);
+  gl_Position = u_vp * vec4(v_world, 1.0);
+}`
+
+const GROUND_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec3 v_world;
+uniform vec3 u_eye;
+uniform float u_time;
+out vec4 o;
+${SKY_GLSL}
+void main() {
+  vec2 g = abs(fract(v_world.xz / 10.0 - 0.5) - 0.5) / fwidth(v_world.xz / 10.0);
+  float line = 1.0 - min(min(g.x, g.y), 1.0);
+  // a pulse running down the avenue
+  float pulse = smoothstep(14.0, 0.0, abs(v_world.x)) * smoothstep(8.0, 0.0, abs(fract((v_world.z + u_time * 40.0) / 120.0) * 120.0 - 60.0));
+  vec3 col = vec3(0.02, 0.035, 0.06) + vec3(0.25, 0.5, 0.8) * line * 0.25 + vec3(0.4, 0.75, 1.0) * pulse * 0.25;
+  float d = length(v_world - u_eye);
+  float fog = 1.0 - exp(-pow(d * 0.0042, 2.0));
+  o = vec4(mix(col, sky(normalize(v_world - u_eye)) * 0.95, fog), 1.0);
+}`
+
+const DUST_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec3 a_pos;
+uniform mat4 u_vp;
+uniform vec3 u_eye;
+uniform float u_time, u_px;
+out float v_a;
+void main() {
+  vec3 box = vec3(120.0, 80.0, 160.0);
+  vec3 p = a_pos * box + vec3(0.0, -u_time * 1.2, u_time * 2.0);
+  p = mod(p - u_eye + box * 0.5, box) - box * 0.5 + u_eye;
+  vec4 c = u_vp * vec4(p, 1.0);
+  float d = length(p - u_eye);
+  v_a = smoothstep(150.0, 30.0, d) * smoothstep(1.0, 6.0, d);
+  gl_PointSize = clamp(u_px * 60.0 / d, 1.0, 4.0 * u_px);
+  gl_Position = c;
+}`
+
+const DUST_FS = /* glsl */ `#version 300 es
+precision highp float;
+in float v_a;
+out vec4 o;
+void main() {
+  float r = length(gl_PointCoord - 0.5);
+  o = vec4(vec3(0.7, 0.85, 1.0) * (1.0 - smoothstep(0.2, 0.5, r)) * v_a * 0.5, 0.0);
+}`
+
+const PANEL_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec2 a_uv;
+uniform mat4 u_vp;
+uniform vec3 u_eye, u_right, u_up, u_fwd;
+uniform vec2 u_size;     // width, height
+uniform vec3 u_place;    // y offset, distance, pitch
+uniform float u_bend;
+out vec2 v_uv;
+void main() {
+  float x = (a_uv.x - 0.5) * u_size.x;
+  float y = (a_uv.y - 0.5) * u_size.y;
+  // curved like an old screen: the sides come forward
+  float ang = x / u_bend;
+  vec3 p = vec3(u_bend * sin(ang), y, u_bend * (1.0 - cos(ang)));
+  float c = cos(u_place.z), s = sin(u_place.z);
+  p = vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
+  vec3 cam = vec3(p.x, p.y + u_place.x, p.z - u_place.y);
+  vec3 w = u_eye + u_right * cam.x + u_up * cam.y - u_fwd * cam.z;
+  v_uv = a_uv;
+  gl_Position = u_vp * vec4(w, 1.0);
+}`
+
+const PANEL_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform float u_alpha, u_time, u_aspect;
+out vec4 o;
+void main() {
+  vec2 uv = v_uv;
+  vec3 col = texture(u_tex, vec2(uv.x, 1.0 - uv.y)).rgb;
+  col *= 0.92 + 0.08 * sin(uv.y * 900.0);
+  col *= 1.0 - 0.06 * step(0.5, fract(u_time * 7.0 + uv.y * 3.0)) * 0.3;
+  // the bezel: rounded corners and a thin bright edge
+  vec2 q = abs(uv - 0.5) * vec2(u_aspect, 1.0);
+  vec2 hb = vec2(u_aspect, 1.0) * 0.5 - 0.04;
+  float dd = length(max(q - hb, 0.0)) - 0.04;
+  float inside = 1.0 - smoothstep(-0.002, 0.002, dd);
+  float edge = smoothstep(0.012, 0.0, abs(dd + 0.006));
+  col = mix(col, vec3(0.85, 0.93, 1.0), edge * 0.6);
+  col *= 0.75 + 0.25 * smoothstep(0.75, 0.2, length(uv - 0.5));
+  o = vec4(col * u_alpha, inside * u_alpha);
+}`
+
+const POST_VS = /* glsl */ `#version 300 es
+layout(location = 0) in vec2 a_pos;
+out vec2 v_uv;
+void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }`
+
+const POST_FS = /* glsl */ `#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+uniform vec2 u_res;
+uniform float u_time, u_vel, u_calm, u_fade;
+out vec4 o;
+${HASH_GLSL}
+vec2 barrel(vec2 uv, float k) {
+  vec2 c = uv * 2.0 - 1.0;
+  c *= 1.0 + k * dot(c, c);
+  return c * 0.5 + 0.5;
+}
+void main() {
+  float v = clamp(u_vel, 0.0, 1.0) * (1.0 - u_calm);
+  vec2 uv = barrel(v_uv, 0.06);
+  uv = mix(vec2(0.5), uv, 0.96);
+
+  // tearing: bands of rows slide sideways; there are a few always, many when the page is scrolled fast
+  float row = floor(uv.y * 90.0);
+  float tick = floor(u_time * 14.0);
+  float band = hash(vec2(row, tick));
+  float tear = step(1.0 - (0.015 + v * 0.35), band) * (hash(vec2(tick, row * 1.3)) - 0.5) * (0.012 + v * 0.06);
+  // a slow rolling line, like a tracking error
+  float roll = smoothstep(0.02, 0.0, abs(fract(uv.y * 0.5 - u_time * 0.07) - 0.5)) * 0.004;
+  uv.x += (tear + roll) * (1.0 - u_calm * 0.85);
+
+  vec2 dir = (uv - 0.5);
+  float ca = 0.0016 + v * 0.008;
+  vec3 col;
+  col.r = texture(u_scene, uv + dir * ca).r;
+  col.g = texture(u_scene, uv).g;
+  col.b = texture(u_scene, uv - dir * ca).b;
+
+  // a soft glow from the bright parts
+  vec2 px = 1.0 / u_res;
+  vec3 glow = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * 0.785398;
+    vec2 off = vec2(cos(a), sin(a)) * px * 5.0;
+    vec3 s = texture(u_scene, uv + off).rgb + texture(u_scene, uv + off * 2.4).rgb;
+    glow += max(s - 0.45, 0.0);
+  }
+  col += glow * 0.06;
+
+  // scanlines, grain, vignette
+  col *= 0.9 + 0.1 * sin(v_uv.y * u_res.y * 1.5708);
+  col += (hash(v_uv * u_res + fract(u_time) * 100.0) - 0.5) * 0.06;
+  vec2 e = v_uv * (1.0 - v_uv);
+  col *= pow(e.x * e.y * 16.0, 0.22);
+  // outside the curved glass: black
+  float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+  col *= inside;
+  col = mix(col, vec3(0.0), u_fade);
+  o = vec4(col, 1.0);
+}`
+
+// ---------------------------------------------------------------------------------------------------------------- set-up
+
+function shader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
+  const s = gl.createShader(type)!
+  gl.shaderSource(s, src)
+  gl.compileShader(s)
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? "shader")
+  return s
+}
+
+type Program = { p: WebGLProgram; u: (name: string) => WebGLUniformLocation | null }
+
+function program(gl: WebGL2RenderingContext, vs: string, fs: string): Program {
+  const p = gl.createProgram()!
+  gl.attachShader(p, shader(gl, gl.VERTEX_SHADER, vs))
+  gl.attachShader(p, shader(gl, gl.FRAGMENT_SHADER, fs))
+  gl.linkProgram(p)
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "program")
+  const cache = new Map<string, WebGLUniformLocation | null>()
+  return { p, u: (n) => (cache.has(n) ? cache.get(n)! : (cache.set(n, gl.getUniformLocation(p, n)), cache.get(n)!)) }
+}
+
+function buffer(gl: WebGL2RenderingContext, data: Float32Array, target: number = gl.ARRAY_BUFFER): WebGLBuffer {
+  const b = gl.createBuffer()!
+  gl.bindBuffer(target, b)
+  gl.bufferData(target, data, gl.STATIC_DRAW)
+  return b
+}
+
+/** a unit box standing on y = 0 (x and z from −½ to ½, y from 0 to 1): positions and normals, 36 vertices */
+function boxGeometry(): Float32Array {
+  const faces: Array<[Vec3, Vec3, Vec3]> = [
+    [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+    [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]],
+    [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+    [[0, 1, 0], [1, 0, 0], [0, 0, -1]],
+  ]
+  const out: number[] = []
+  for (const [n, u, v] of faces) {
+    const c: Vec3 = [n[0] * 0.5, 0.5 + n[1] * 0.5, n[2] * 0.5]
+    const corner = (a: number, b: number): number[] => [c[0] + u[0] * a + v[0] * b, c[1] + u[1] * a + v[1] * b, c[2] + u[2] * a + v[2] * b, ...n]
+    out.push(...corner(-0.5, -0.5), ...corner(0.5, -0.5), ...corner(0.5, 0.5), ...corner(-0.5, -0.5), ...corner(0.5, 0.5), ...corner(-0.5, 0.5))
+  }
+  return new Float32Array(out)
+}
+
+/** the city: towers in a grid from just behind the start to far down the avenue, leaving the avenue itself clear */
+function cityLayout(): Float32Array {
+  const r = rng(20261210)
+  const out: number[] = []
+  const cell = 11
+  for (let z = 80; z > -900; z -= cell) {
+    for (let x = -165; x <= 165; x += cell) {
+      const ax = Math.abs(x)
+      if (ax < 16) continue
+      if (r() < 0.12) continue
+      const w = cell * (0.55 + r() * 0.35)
+      const d = cell * (0.55 + r() * 0.35)
+      // taller near the avenue, so flying down it feels like a canyon; a few very tall ones anywhere
+      const near = smoothstep(80, 18, ax)
+      let h = 6 + r() * 20 + near * (15 + r() * 45)
+      if (r() < 0.05) h += 30 + r() * 40
+      out.push(x + (r() - 0.5) * 2, z + (r() - 0.5) * 2, w, d, h, r() * 100)
+    }
+  }
+  return new Float32Array(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the scene
+
+export type SceneInput = {
+  /** the story so far: 0 the top of the page, 1 the start of the work, 2 its end, 3 about, 4 the closer */
+  story: number
+  /** how fast the page is scrolling, 0 to 1 */
+  velocity: number
+  /** the pointer, −1 to 1 each way */
+  pointer: [number, number]
+}
+
+/** where the camera is at each whole story step, and what it looks at */
+const EYE: Vec3[] = [[0, 175, 90], [0, 50, -30], [0, 40, -190], [0, 9, -330], [0, 5, -430]]
+const LOOK: Vec3[] = [[0, 0, -190], [0, 28, -250], [0, 33, -420], [0, 14, -560], [0, 150, -560]]
+
+/** the story position each project screen is centred at */
+export const PROJECT_AT = [1.28, 1.78]
+
+export class Scene {
+  private gl: WebGL2RenderingContext
+  private sky: Program
+  private city: Program
+  private ground: Program
+  private dust: Program
+  private panel: Program
+  private post: Program
+  private quadVao: WebGLVertexArrayObject
+  private cityVao: WebGLVertexArrayObject
+  private cityCount: number
+  private groundVao: WebGLVertexArrayObject
+  private dustVao: WebGLVertexArrayObject
+  private dustCount = 1400
+  private panelVao: WebGLVertexArrayObject
+  private panelVerts: number
+  private textures: Array<{ tex: WebGLTexture; aspect: number } | null> = []
+  private fbo: WebGLFramebuffer
+  private colorTex: WebGLTexture
+  private depthRb: WebGLRenderbuffer
+  private w = 0
+  private h = 0
+  private dpr = 1
+  private start = performance.now()
+  private fade = 1
+  calm: boolean
+
+  constructor(private canvas: HTMLCanvasElement, calm: boolean) {
+    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" })
+    if (!gl) throw new Error("no WebGL2")
+    this.gl = gl
+    this.calm = calm
+
+    this.sky = program(gl, SKY_VS, SKY_FS)
+    this.city = program(gl, CITY_VS, CITY_FS)
+    this.ground = program(gl, GROUND_VS, GROUND_FS)
+    this.dust = program(gl, DUST_VS, DUST_FS)
+    this.panel = program(gl, PANEL_VS, PANEL_FS)
+    this.post = program(gl, POST_VS, POST_FS)
+
+    // a full-screen triangle pair
+    this.quadVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.quadVao)
+    buffer(gl, new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]))
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+
+    // the towers, instanced
+    this.cityVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.cityVao)
+    buffer(gl, boxGeometry())
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0)
+    gl.enableVertexAttribArray(1)
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12)
+    const layout = cityLayout()
+    this.cityCount = layout.length / 6
+    buffer(gl, layout)
+    gl.enableVertexAttribArray(2)
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 24, 0)
+    gl.vertexAttribDivisor(2, 1)
+    gl.enableVertexAttribArray(3)
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 24, 16)
+    gl.vertexAttribDivisor(3, 1)
+
+    // the ground
+    this.groundVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.groundVao)
+    buffer(gl, new Float32Array([-400, 200, 400, 200, 400, -1200, -400, 200, 400, -1200, -400, -1200]))
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+
+    // dust drifting in the air
+    this.dustVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.dustVao)
+    const r = rng(7)
+    const dust = new Float32Array(this.dustCount * 3).map(() => r())
+    buffer(gl, dust)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0)
+
+    // a project screen: a strip of columns, bent in the shader
+    this.panelVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.panelVao)
+    const cols = 40
+    const strip: number[] = []
+    for (let i = 0; i < cols; i++) {
+      const a = i / cols, b = (i + 1) / cols
+      strip.push(a, 0, b, 0, b, 1, a, 0, b, 1, a, 1)
+    }
+    this.panelVerts = strip.length / 2
+    buffer(gl, new Float32Array(strip))
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.bindVertexArray(null)
+
+    // the frame is drawn into a texture first, then through the CRT pass
+    this.fbo = gl.createFramebuffer()!
+    this.colorTex = gl.createTexture()!
+    this.depthRb = gl.createRenderbuffer()!
+  }
+
+  /** a project screen's picture (an image or a canvas) */
+  setTexture(i: number, src: TexImageSource & { width: number; height: number }): void {
+    const gl = this.gl
+    const tex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src)
+    gl.generateMipmap(gl.TEXTURE_2D)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    this.textures[i] = { tex, aspect: src.width / src.height }
+  }
+
+  resize(): void {
+    const gl = this.gl
+    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr))
+    const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr))
+    if (w === this.w && h === this.h) return
+    this.w = w
+    this.h = h
+    this.canvas.width = w
+    this.canvas.height = h
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.depthRb)
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.colorTex, 0)
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depthRb)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  }
+
+  render(input: SceneInput): void {
+    const gl = this.gl
+    this.resize()
+    const t = (performance.now() - this.start) / 1000
+    this.fade = Math.max(0, this.fade - 0.025)
+    const aspect = this.w / this.h
+
+    // the camera on its path, swaying a little with the pointer and with time
+    const s = clamp(input.story, 0, EYE.length - 1)
+    const eye = spline(EYE, s)
+    const look = spline(LOOK, s)
+    const sway = this.calm ? 0 : 1
+    eye[0] += input.pointer[0] * 4 * sway + Math.sin(t * 0.3) * 1.2 * sway
+    eye[1] += -input.pointer[1] * 2 * sway + Math.sin(t * 0.47) * 0.6 * sway
+    look[0] += input.pointer[0] * 10 * sway
+    const b = basis(eye, look)
+    const fov = (aspect < 0.9 ? 62 : 48) * (Math.PI / 180)
+    const proj = perspective(fov, aspect, 0.5, 1500)
+    const vp = multiply(proj, view(eye, b))
+    const tanY = Math.tan(fov / 2)
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
+    gl.viewport(0, 0, this.w, this.h)
+    gl.disable(gl.BLEND)
+
+    // the sky
+    gl.disable(gl.DEPTH_TEST)
+    gl.depthMask(false)
+    gl.useProgram(this.sky.p)
+    gl.uniform3fv(this.sky.u("u_right"), b.right)
+    gl.uniform3fv(this.sky.u("u_up"), b.up)
+    gl.uniform3fv(this.sky.u("u_fwd"), b.fwd)
+    gl.uniform2f(this.sky.u("u_tan"), tanY * aspect, tanY)
+    gl.bindVertexArray(this.quadVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+
+    // the ground and the towers
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthMask(true)
+    gl.clear(gl.DEPTH_BUFFER_BIT)
+    gl.useProgram(this.ground.p)
+    gl.uniformMatrix4fv(this.ground.u("u_vp"), false, vp)
+    gl.uniform3fv(this.ground.u("u_eye"), eye)
+    gl.uniform1f(this.ground.u("u_time"), t)
+    gl.bindVertexArray(this.groundVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+
+    gl.enable(gl.CULL_FACE)
+    gl.useProgram(this.city.p)
+    gl.uniformMatrix4fv(this.city.u("u_vp"), false, vp)
+    gl.uniform3fv(this.city.u("u_eye"), eye)
+    gl.uniform1f(this.city.u("u_time"), t)
+    gl.bindVertexArray(this.cityVao)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, this.cityCount)
+    gl.disable(gl.CULL_FACE)
+
+    // dust, added on
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE)
+    gl.depthMask(false)
+    gl.useProgram(this.dust.p)
+    gl.uniformMatrix4fv(this.dust.u("u_vp"), false, vp)
+    gl.uniform3fv(this.dust.u("u_eye"), eye)
+    gl.uniform1f(this.dust.u("u_time"), t)
+    gl.uniform1f(this.dust.u("u_px"), this.dpr)
+    gl.bindVertexArray(this.dustVao)
+    gl.drawArrays(gl.POINTS, 0, this.dustCount)
+
+    // the project screens, in front of everything, swinging up past the camera as their turn ends
+    gl.disable(gl.DEPTH_TEST)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    gl.useProgram(this.panel.p)
+    gl.uniformMatrix4fv(this.panel.u("u_vp"), false, vp)
+    gl.uniform3fv(this.panel.u("u_eye"), eye)
+    gl.uniform3fv(this.panel.u("u_right"), b.right)
+    gl.uniform3fv(this.panel.u("u_up"), b.up)
+    gl.uniform3fv(this.panel.u("u_fwd"), b.fwd)
+    gl.uniform1f(this.panel.u("u_time"), t)
+    gl.bindVertexArray(this.panelVao)
+    const dist = 34
+    const visW = 2 * dist * tanY * aspect
+    const visH = 2 * dist * tanY
+    PROJECT_AT.forEach((at, i) => {
+      const tx = this.textures[i]
+      if (!tx) return
+      const raw = (input.story - at) / 0.5
+      if (Math.abs(raw) > 1.6) return
+      // hold still around its centre, then travel
+      const k = Math.sign(raw) * Math.max(Math.abs(raw) - 0.2, 0) / 0.8
+      let width = Math.min(visW * (aspect < 0.9 ? 0.92 : 0.5), visH * 0.7 * tx.aspect)
+      const height = width / tx.aspect
+      if (aspect < 0.9) width = Math.min(width, visW * 0.92)
+      const yOff = (aspect < 0.9 ? visH * 0.06 : 0) + k * visH * 0.95
+      const pitch = -k * 0.7
+      const alpha = clamp(1.25 - Math.abs(k) * 0.9, 0, 1)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, tx.tex)
+      gl.uniform1i(this.panel.u("u_tex"), 0)
+      gl.uniform2f(this.panel.u("u_size"), width, height)
+      gl.uniform3f(this.panel.u("u_place"), yOff, dist, pitch)
+      gl.uniform1f(this.panel.u("u_bend"), width * 0.9)
+      gl.uniform1f(this.panel.u("u_alpha"), alpha)
+      gl.uniform1f(this.panel.u("u_aspect"), tx.aspect)
+      gl.drawArrays(gl.TRIANGLES, 0, this.panelVerts)
+    })
+    gl.disable(gl.BLEND)
+    gl.depthMask(true)
+
+    // the CRT pass, to the screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, this.w, this.h)
+    gl.useProgram(this.post.p)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
+    gl.uniform1i(this.post.u("u_scene"), 0)
+    gl.uniform2f(this.post.u("u_res"), this.w, this.h)
+    gl.uniform1f(this.post.u("u_time"), t)
+    gl.uniform1f(this.post.u("u_vel"), input.velocity)
+    gl.uniform1f(this.post.u("u_calm"), this.calm ? 1 : 0)
+    gl.uniform1f(this.post.u("u_fade"), this.fade)
+    gl.bindVertexArray(this.quadVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+    gl.bindVertexArray(null)
+  }
+}

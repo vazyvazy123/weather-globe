@@ -1,35 +1,47 @@
 import { describe, expect, test } from "vitest"
-import page from "../index.html?raw"
+import home from "../index.html?raw"
+import globe from "../globe/index.html?raw"
 import sitemap from "../public/sitemap.xml?raw"
 import robots from "../public/robots.txt?raw"
 import llms from "../public/llms.txt?raw"
 import headers from "../public/_headers?raw"
 
-// The site's own address, as the page, the sitemap, robots.txt and llms.txt give it to search engines and AI engines:
-// one address everywhere, or they hold two copies of the page apart.
+// The site's addresses, as the pages, the sitemap, robots.txt and llms.txt give them to search engines and AI engines:
+// the portfolio at the root, the Weather Globe app at /globe/. One address per page everywhere, or they hold two copies
+// of a page apart.
 const SITE = "https://josephsalhi.com/"
+const GLOBE = `${SITE}globe/`
 
-const attr = (pattern: RegExp): string | undefined => page.match(pattern)?.[1]
+const attr = (page: string, pattern: RegExp): string | undefined => page.match(pattern)?.[1]
+const graph = (page: string) =>
+  (JSON.parse(attr(page, /<script type="application\/ld\+json">([\s\S]*?)<\/script>/) ?? "{}") as { "@graph": Array<{ url?: string }> })["@graph"]
 
-describe("the site's address", () => {
-  test("is the page's canonical address, and its share card's", () => {
-    expect(attr(/<link rel="canonical" href="([^"]+)"/)).toBe(SITE)
-    expect(attr(/<meta property="og:url" content="([^"]+)"/)).toBe(SITE)
-    expect(attr(/<meta property="og:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
-    expect(attr(/<meta name="twitter:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
+describe("the site's addresses", () => {
+  test("each page names its own as canonical and on its share card", () => {
+    for (const [page, url] of [[home, SITE], [globe, GLOBE]]) {
+      expect(attr(page, /<link rel="canonical" href="([^"]+)"/)).toBe(url)
+      expect(attr(page, /<meta property="og:url" content="([^"]+)"/)).toBe(url)
+      expect(attr(page, /<meta property="og:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
+      expect(attr(page, /<meta name="twitter:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
+    }
   })
 
-  test("is the one the structured data, the sitemap, robots.txt and llms.txt name", () => {
-    const ld = JSON.parse(attr(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/) ?? "{}") as { "@graph": Array<{ url?: string }> }
-    expect(ld["@graph"].map((n) => n.url)).toEqual([SITE, SITE])
+  test("are the ones the structured data, the sitemap, robots.txt and llms.txt name", () => {
+    expect(graph(home).map((n) => n.url)).toEqual([SITE, SITE])
+    expect(graph(globe).map((n) => n.url)).toEqual([SITE, GLOBE])
     expect(sitemap).toContain(`<loc>${SITE}</loc>`)
+    expect(sitemap).toContain(`<loc>${GLOBE}</loc>`)
     expect(robots).toContain(`Sitemap: ${SITE}sitemap.xml`)
-    expect(llms).toContain(`(${SITE})`)
+    expect(llms).toContain(`(${GLOBE})`)
   })
 
-  test("is the only address of its own any of them gives", () => {
-    const own = [page, sitemap, robots, llms].join("\n").match(/https:\/\/[a-z0-9.-]*salhi\.com/g) ?? []
+  test("are the only addresses of its own any of them gives", () => {
+    const own = [home, globe, sitemap, robots, llms].join("\n").match(/https:\/\/[a-z0-9.-]*salhi\.com/g) ?? []
     expect(new Set(own)).toEqual(new Set([SITE.slice(0, -1)]))
+  })
+
+  test("the portfolio links to the globe", () => {
+    expect(home).toContain('href="/globe/"')
   })
 })
 
