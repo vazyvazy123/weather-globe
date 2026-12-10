@@ -18,11 +18,12 @@ const graph = (page: string) =>
 
 describe("the site's addresses", () => {
   test("each page names its own as canonical and on its share card", () => {
-    for (const [page, url] of [[home, SITE], [globe, GLOBE]]) {
+    // each page has its own share picture: the portfolio's city, the globe's Earth
+    for (const [page, url, image] of [[home, SITE, "og-home.jpg"], [globe, GLOBE, "og-image.jpg"]]) {
       expect(attr(page, /<link rel="canonical" href="([^"]+)"/)).toBe(url)
       expect(attr(page, /<meta property="og:url" content="([^"]+)"/)).toBe(url)
-      expect(attr(page, /<meta property="og:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
-      expect(attr(page, /<meta name="twitter:image" content="([^"]+)"/)).toBe(`${SITE}og-image.jpg`)
+      expect(attr(page, /<meta property="og:image" content="([^"]+)"/)).toBe(`${SITE}${image}`)
+      expect(attr(page, /<meta name="twitter:image" content="([^"]+)"/)).toBe(`${SITE}${image}`)
     }
   })
 
