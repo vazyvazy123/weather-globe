@@ -55,7 +55,8 @@ layout(location = 2) in vec4 a_box;   // x, z, width, depth
 layout(location = 3) in vec2 a_hs;    // height, seed
 uniform mat4 u_vp;
 out vec3 v_world, v_local, v_nrm;
-out float v_seed, v_h;
+// flat: the same exact value across a tower, so the per-window hash below can't drift between pixels of one window
+flat out float v_seed, v_h;
 void main() {
   vec3 size = vec3(a_box.z, a_hs.x, a_box.w);
   vec3 p = vec3(a_pos.x * size.x + a_box.x, a_pos.y * size.y, a_pos.z * size.z + a_box.y);
@@ -70,7 +71,7 @@ void main() {
 const CITY_FS = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 v_world, v_local, v_nrm;
-in float v_seed, v_h;
+flat in float v_seed, v_h;
 uniform vec3 u_eye;
 uniform float u_time;
 out vec4 o;
@@ -91,14 +92,20 @@ void main() {
     vec2 c = vec2(u, v_local.y - 1.5) / vec2(2.1, 2.7);
     vec2 f = fract(c);
     vec2 id = floor(c);
-    float win = step(0.22, f.x) * step(f.x, 0.72) * step(0.28, f.y) * step(f.y, 0.78) * step(0.0, c.y);
-    float face = n.x * 3.1 + n.z * 7.3;
-    float h1 = hash(id + v_seed * 31.7 + face);
-    float lit = step(0.93, h1);
-    // a few windows flicker on and off
-    lit *= step(0.04, fract(h1 * 91.3 + floor(u_time * 0.25 + h1 * 13.0) * 0.37)) ;
+    // soft window edges, a pixel wide, so the grid never crawls or sparkles as the camera drifts
+    vec2 w = fwidth(c);
+    float wx = smoothstep(0.22 - w.x, 0.22 + w.x, f.x) - smoothstep(0.72 - w.x, 0.72 + w.x, f.x);
+    float wy = smoothstep(0.28 - w.y, 0.28 + w.y, f.y) - smoothstep(0.78 - w.y, 0.78 + w.y, f.y);
+    // once a window is smaller than a pixel or two it fades into the wall instead of shimmering
+    float far = 1.0 - smoothstep(0.25, 0.7, max(w.x, w.y));
+    float win = clamp(wx, 0.0, 1.0) * clamp(wy, 0.0, 1.0) * step(0.0, c.y) * far;
+    float face = round(n.x) * 3.0 + round(n.z) * 7.0;
+    // a small, exact key per window (the seed is a whole number below 100), so the hash gives one answer for every pixel
+    vec2 key = id + vec2(floor(v_seed) * 0.37 + face, floor(v_seed) * 0.11);
+    float h1 = hash(key);
+    float lit = step(0.87, h1);
     vec3 warm = vec3(0.95, 0.8, 0.6), cool = vec3(0.62, 0.8, 1.0);
-    vec3 wc = mix(cool, warm, step(0.75, hash(id.yx + v_seed)));
+    vec3 wc = mix(cool, warm, step(0.75, hash(key.yx + 17.0)));
     col = mix(col, col * 0.55, win);
     col += wc * win * lit * 0.9;
   } else {
@@ -161,7 +168,7 @@ in float v_a;
 out vec4 o;
 void main() {
   float r = length(gl_PointCoord - 0.5);
-  o = vec4(vec3(0.7, 0.85, 1.0) * (1.0 - smoothstep(0.2, 0.5, r)) * v_a * 0.5, 0.0);
+  o = vec4(vec3(0.7, 0.85, 1.0) * (1.0 - smoothstep(0.2, 0.5, r)) * v_a * 0.3, 0.0);
 }`
 
 const PANEL_VS = /* glsl */ `#version 300 es
@@ -244,9 +251,10 @@ void main() {
   float row = floor(uv.y * 90.0);
   float tick = floor(u_time * 14.0);
   float band = hash(vec2(row, tick));
-  float tear = step(1.0 - (0.015 + v * 0.35), band) * (hash(vec2(tick, row * 1.3)) - 0.5) * (0.012 + v * 0.06);
+  // at rest the picture is steady; tearing comes only with scrolling
+  float tear = step(1.0 - v * 0.35, band) * (hash(vec2(tick, row * 1.3)) - 0.5) * v * 0.06;
   // a slow rolling line, like a tracking error
-  float roll = smoothstep(0.02, 0.0, abs(fract(uv.y * 0.5 - u_time * 0.07) - 0.5)) * 0.004;
+  float roll = smoothstep(0.02, 0.0, abs(fract(uv.y * 0.5 - u_time * 0.07) - 0.5)) * 0.002;
   uv.x += (tear + roll) * (1.0 - u_calm * 0.85);
 
   vec2 dir = (uv - 0.5);
@@ -271,7 +279,7 @@ void main() {
   col *= 0.9 + 0.1 * sin(v_uv.y * u_res.y * 1.5708);
   // a faint cool light under the pointer
   col += vec3(0.35, 0.6, 1.0) * lens * 0.045;
-  col += (hash(v_uv * u_res + fract(u_time) * 100.0) - 0.5) * 0.06;
+  col += (hash(v_uv * u_res + fract(u_time) * 100.0) - 0.5) * 0.022;
   vec2 e = v_uv * (1.0 - v_uv);
   col *= pow(e.x * e.y * 16.0, 0.22);
   // outside the curved glass: black
@@ -330,21 +338,23 @@ function boxGeometry(): Float32Array {
   return new Float32Array(out)
 }
 
-/** the city: towers in a grid from just behind the start to far down the avenue, leaving the avenue itself clear */
+/** the city: towers in a grid from just behind the start to far down the avenue, leaving the avenue itself clear. It runs
+ * well past the edges of the widest view, lower and sparser out there, so the hero never shows where it stops */
 function cityLayout(): Float32Array {
   const r = rng(20261210)
   const out: number[] = []
   const cell = 11
   for (let z = 80; z > -900; z -= cell) {
-    for (let x = -165; x <= 165; x += cell) {
+    for (let x = -440; x <= 440; x += cell) {
       const ax = Math.abs(x)
       if (ax < 16) continue
-      if (r() < 0.12) continue
+      const outer = smoothstep(170, 420, ax)
+      if (r() < 0.12 + outer * 0.25) continue
       const w = cell * (0.55 + r() * 0.35)
       const d = cell * (0.55 + r() * 0.35)
       // taller near the avenue, so flying down it feels like a canyon; a few very tall ones anywhere
       const near = smoothstep(80, 18, ax)
-      let h = 6 + r() * 20 + near * (15 + r() * 45)
+      let h = (6 + r() * 20) * (1 - outer * 0.35) + near * (15 + r() * 45)
       if (r() < 0.05) h += 30 + r() * 40
       out.push(x + (r() - 0.5) * 2, z + (r() - 0.5) * 2, w, d, h, r() * 100)
     }
@@ -386,7 +396,7 @@ export class Scene {
   private cityCount: number
   private groundVao: WebGLVertexArrayObject
   private dustVao: WebGLVertexArrayObject
-  private dustCount = 1400
+  private dustCount = 900
   private panelVao: WebGLVertexArrayObject
   private panelVerts: number
   private textures: Array<{ tex: WebGLTexture; aspect: number } | null> = []
@@ -441,7 +451,7 @@ export class Scene {
     // the ground
     this.groundVao = gl.createVertexArray()!
     gl.bindVertexArray(this.groundVao)
-    buffer(gl, new Float32Array([-400, 200, 400, 200, 400, -1200, -400, 200, 400, -1200, -400, -1200]))
+    buffer(gl, new Float32Array([-700, 200, 700, 200, 700, -1200, -700, 200, 700, -1200, -700, -1200]))
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
 
