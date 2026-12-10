@@ -34,18 +34,18 @@ const STATS: Array<[string, string]> = [["85.5%", "WIN RATE"], ["912", "MARKETS 
 /** markets settled per product over the same weeks */
 const MIX: Array<[string, number]> = [["NYC HRLY", 121], ["MIA HRLY", 98], ["BTC", 75], ["ETH", 66], ["LA HRLY", 61], ["SOL", 60]]
 
-// --- an illustration of one hourly market: the Yes price of each bracket, and the bot resting No on the long shots
+// --- an illustration of one hourly market: the price of each bracket
 const BRACKETS = ["≤38°", "39°", "40°", "41°", "42°", "43°", "≥44°"]
 const YES = [0.04, 0.11, 0.29, 0.34, 0.15, 0.06, 0.02]
 const LOG = [
-  ["REST", "NO  ≥44°", "@ 97¢"],
-  ["REST", "NO  ≤38°", "@ 95¢"],
-  ["FILL", "NO  ≥44°", "x12"],
-  ["SKIP", "41°", "OUT OF BAND"],
-  ["REST", "NO  43°", "@ 93¢"],
-  ["SETTLE", "≥44° → NO", "WIN"],
-  ["FILL", "NO  ≤38°", "x8"],
-  ["SETTLE", "≤38° → NO", "WIN"],
+  ["SCAN", "NYC HOURLY", "7 BRACKETS"],
+  ["SIGNAL", "≥44°", "ARMED"],
+  ["ORDER", "≥44°", "x12"],
+  ["FILL", "≥44°", "x12"],
+  ["SKIP", "41°", "NO SIGNAL"],
+  ["SCAN", "BTC HOURLY", "9 STRIKES"],
+  ["SETTLE", "≥44°", "WIN"],
+  ["SETTLE", "≤38°", "WIN"],
 ]
 
 export class TraderScreen {
@@ -109,10 +109,10 @@ export class TraderScreen {
     g.font = `40px ${DISPLAY}`
     g.fillStyle = INK
     g.textAlign = "left"
-    g.fillText("KALSHI MAKER DESK", 40, 64)
+    g.fillText("KALSHI TRADING DESK", 40, 64)
     g.font = `16px ${MONO}`
     g.fillStyle = DIM
-    g.fillText("WEATHER + CRYPTO · RESTS NO ON LONG SHOTS · HOLDS TO SETTLEMENT", 42, 92)
+    g.fillText("WEATHER + CRYPTO · 24 US CITIES · FULLY AUTOMATED", 42, 92)
     const d = new Date()
     const clock = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(d.getUTCSeconds()).padStart(2, "0")} UTC`
     g.textAlign = "right"
@@ -183,7 +183,7 @@ export class TraderScreen {
 
     // --- right top: one market's brackets (an illustration)
     const rx = 850, ry = 120, rw = 510, rh = 270
-    this.frame(rx, ry, rw, rh, "BOOK · NYC HOURLY", "ILLUSTRATION")
+    this.frame(rx, ry, rw, rh, "SCAN · NYC HOURLY", "ILLUSTRATION")
     const bx0 = rx + 24, bx1 = rx + rw - 24, by0 = ry + 56, by1 = ry + rh - 40
     const yAt = (p: number): number => by1 - (p / 0.4) * (by1 - by0)
     g.fillStyle = "rgba(109, 255, 176, 0.07)"
@@ -192,10 +192,6 @@ export class TraderScreen {
     g.setLineDash([5, 5])
     g.beginPath(); g.moveTo(bx0, yAt(0.2)); g.lineTo(bx1, yAt(0.2)); g.stroke()
     g.setLineDash([])
-    g.font = `11px ${MONO}`
-    g.fillStyle = "rgba(109, 255, 176, 0.75)"
-    g.textAlign = "right"
-    g.fillText("BAND 1–20¢", bx1, yAt(0.2) - 6)
     const slot = (bx1 - bx0) / BRACKETS.length
     BRACKETS.forEach((label, i) => {
       const x = bx0 + slot * (i + 0.5)
@@ -226,7 +222,7 @@ export class TraderScreen {
     for (let k = 0; k < shown; k++) {
       const [a, b, c] = LOG[(head + k) % LOG.length]
       const y = oy + 70 + k * 30
-      g.fillStyle = a === "SETTLE" || a === "FILL" ? GREEN : a === "SKIP" ? RED : BLUE
+      g.fillStyle = a === "SETTLE" || a === "FILL" || a === "ORDER" ? GREEN : a === "SKIP" ? RED : BLUE
       g.fillText(a, ox + 22, y)
       g.fillStyle = INK
       g.fillText(b, ox + 130, y)
