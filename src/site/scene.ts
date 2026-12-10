@@ -41,10 +41,33 @@ ${HASH_GLSL}
 void main() {
   vec3 d = normalize(v_dir);
   vec3 col = sky(d);
-  // a few stars, high up
-  vec2 sp = vec2(atan(d.x, -d.z), d.y) * 220.0;
-  float s = step(0.9965, hash(floor(sp))) * smoothstep(0.15, 0.6, d.y);
-  col += vec3(0.7, 0.85, 1.0) * s * 0.6;
+  float up = smoothstep(0.04, 0.35, d.y);
+  // a faint band of haze across the sky, like a far-off galaxy, broken up a little
+  vec3 bandN = normalize(vec3(0.55, 0.35, 0.75));
+  float bd = dot(d, bandN);
+  vec2 bp = vec2(atan(d.x, -d.z), d.y) * 9.0;
+  float clump = hash(floor(bp)) * 0.5 + hash(floor(bp * 2.3 + 7.0)) * 0.5;
+  col += vec3(0.16, 0.24, 0.42) * exp(-bd * bd * 40.0) * (0.55 + 0.45 * clump) * up * 0.35;
+  // stars in three layers: many faint and small, fewer bright and larger. Each sits at a jittered spot in its cell
+  // and is drawn as a soft round point measured in screen pixels, so none of them shimmer or alias. No twinkle.
+  vec2 sp = vec2(atan(d.x, -d.z) * 0.5, asin(clamp(d.y, -1.0, 1.0)));
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float scale = 260.0 - fi * 80.0;
+    vec2 g = sp * scale;
+    vec2 cell = floor(g);
+    float h = hash(cell + fi * 41.0);
+    float thr = 0.93 + fi * 0.025;
+    if (h > thr) {
+      vec2 at = cell + 0.2 + 0.6 * vec2(hash(cell + 3.1 + fi), hash(cell + 9.7 + fi));
+      vec2 px = (g - at) / max(fwidth(g), vec2(1e-4));
+      float size = 0.6 + fi * 0.55 + hash(cell + 5.0) * 0.6;
+      float core = exp(-dot(px, px) / (size * size));
+      float bright = (0.18 + fi * 0.22) * (0.5 + (h - thr) / (1.0 - thr));
+      vec3 tint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.88, 0.74), step(0.8, hash(cell + 13.0)));
+      col += tint * core * bright * up;
+    }
+  }
   o = vec4(col, 1.0);
 }`
 
@@ -52,19 +75,22 @@ const CITY_VS = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_nrm;
 layout(location = 2) in vec4 a_box;   // x, z, width, depth
-layout(location = 3) in vec2 a_hs;    // height, seed
+layout(location = 3) in vec3 a_hs;    // height, seed, base (a crown or mast stands on its tower's roof)
 uniform mat4 u_vp;
 out vec3 v_world, v_local, v_nrm;
 // flat: the same exact value across a tower, so the per-window hash below can't drift between pixels of one window
 flat out float v_seed, v_h;
+flat out vec3 v_size;
 void main() {
   vec3 size = vec3(a_box.z, a_hs.x, a_box.w);
-  vec3 p = vec3(a_pos.x * size.x + a_box.x, a_pos.y * size.y, a_pos.z * size.z + a_box.y);
+  vec3 p = vec3(a_pos.x * size.x + a_box.x, a_pos.y * size.y + a_hs.z, a_pos.z * size.z + a_box.y);
   v_world = p;
-  v_local = (a_pos + vec3(0.5, 0.0, 0.5)) * size;
+  // local height is measured from the ground, so a crown's floors line up with the tower below it
+  v_local = (a_pos + vec3(0.5, 0.0, 0.5)) * size + vec3(0.0, a_hs.z, 0.0);
   v_nrm = a_nrm;
   v_seed = a_hs.y;
-  v_h = a_hs.x;
+  v_h = a_hs.x + a_hs.z;
+  v_size = size;
   gl_Position = u_vp * vec4(p, 1.0);
 }`
 
@@ -72,6 +98,7 @@ const CITY_FS = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 v_world, v_local, v_nrm;
 flat in float v_seed, v_h;
+flat in vec3 v_size;
 uniform vec3 u_eye;
 uniform float u_time;
 out vec4 o;
@@ -85,10 +112,23 @@ void main() {
   float rim = max(dot(n, vec3(0.0, 0.0, -1.0)), 0.0) * 0.18 + max(-sign(v_world.x) * n.x, 0.0) * 0.12;
   float hgrad = mix(0.7, 1.25, clamp(v_local.y / max(v_h, 1.0), 0.0, 1.0));
   vec3 col = base * (diff + rim) * hgrad;
+  float thin = step(min(v_size.x, v_size.z), 1.5);
 
-  // windows on the walls
-  if (abs(n.y) < 0.5) {
+  if (thin > 0.5) {
+    // a mast: plain, with a steady red light at its tip
+    col *= 0.8;
+    col += vec3(1.0, 0.18, 0.12) * smoothstep(v_h - 1.2, v_h - 0.2, v_local.y) * 1.4;
+  } else if (abs(n.y) < 0.5) {
     float u = abs(n.x) > 0.5 ? v_local.z : v_local.x;
+    float faceW = abs(n.x) > 0.5 ? v_size.z : v_size.x;
+    // the corners catch a little light, and a ledge runs round every fourth floor
+    float fu = fwidth(u);
+    float corner = 1.0 - smoothstep(0.0, 0.35 + fu, min(u, faceW - u));
+    col += vec3(0.1, 0.16, 0.26) * corner * 0.2;
+    float ly = fract((v_local.y - 1.5) / 10.8);
+    float fy = fwidth(v_local.y / 10.8);
+    float ledge = smoothstep(0.0, fy, ly) - smoothstep(0.05, 0.05 + fy, ly);
+    col += vec3(0.08, 0.12, 0.2) * ledge * 0.25;
     vec2 c = vec2(u, v_local.y - 1.5) / vec2(2.1, 2.7);
     vec2 f = fract(c);
     vec2 id = floor(c);
@@ -104,16 +144,29 @@ void main() {
     vec2 key = id + vec2(floor(v_seed) * 0.37 + face, floor(v_seed) * 0.11);
     float h1 = hash(key);
     float lit = step(0.87, h1);
-    vec3 warm = vec3(0.95, 0.8, 0.6), cool = vec3(0.62, 0.8, 1.0);
-    vec3 wc = mix(cool, warm, step(0.75, hash(key.yx + 17.0)));
+    // three kinds of light, at steady but different strengths; rooms are a touch brighter near the floor
+    float hk = hash(key.yx + 17.0);
+    vec3 wc = hk < 0.6 ? vec3(0.62, 0.8, 1.0) : (hk < 0.85 ? vec3(0.95, 0.8, 0.6) : vec3(0.92, 0.95, 1.0));
+    float level = 0.45 + 0.55 * hash(key + 29.0);
+    float room = mix(1.1, 0.8, smoothstep(0.28, 0.78, f.y));
     col = mix(col, col * 0.55, win);
-    col += wc * win * lit * 0.9;
+    // unlit windows still hold a faint reflection of the sky
+    col += vec3(0.05, 0.09, 0.16) * win * (1.0 - lit) * smoothstep(0.78, 0.28, f.y) * 0.5;
+    // far off, lit windows would only read as noise through the haze, so they go out
+    float nearLit = 1.0 - smoothstep(380.0, 650.0, length(v_world - u_eye));
+    col += wc * win * lit * 0.95 * level * room * nearLit;
   } else {
-    col *= 1.35;
+    // roofs: lighter, with a raised rim round the edge
+    vec2 rp = min(v_local.xz, v_size.xz - v_local.xz);
+    float rw = fwidth(v_local.x) + 0.05;
+    float rimR = 1.0 - smoothstep(0.25, 0.25 + rw, min(rp.x, rp.y));
+    col *= 1.35 + rimR * 0.5;
   }
 
   float d = length(v_world - u_eye);
   float fog = 1.0 - exp(-pow(d * 0.0048, 2.0));
+  // past the near city, towers stay as faint silhouettes in the haze rather than vanishing, so the city runs to the horizon
+  fog = min(fog, mix(0.9, 0.975, smoothstep(450.0, 1600.0, d)));
   vec3 fc = sky(normalize(v_world - u_eye)) * 0.95;
   o = vec4(mix(col, fc, fog), 1.0);
 }`
@@ -245,7 +298,8 @@ void main() {
   vec2 sv = v_uv - (v_uv - u_mouse) * lens * 0.05;
   sv += normalize(dm + 1e-5) / vec2(aspect, 1.0) * sin(r * 70.0 - u_time * 5.0) * lens * u_mouseSpeed * 0.0025;
   vec2 uv = barrel(sv, 0.06);
-  uv = mix(vec2(0.5), uv, 0.96);
+  // pull the picture in just enough that the curved glass is filled right to the corners: no black wedges
+  uv = mix(vec2(0.5), uv, 0.89);
 
   // tearing: bands of rows slide sideways; there are a few always, many when the page is scrolled fast
   float row = floor(uv.y * 90.0);
@@ -338,17 +392,22 @@ function boxGeometry(): Float32Array {
   return new Float32Array(out)
 }
 
-/** the city: towers in a grid from just behind the start to far down the avenue, leaving the avenue itself clear. It runs
- * well past the edges of the widest view, lower and sparser out there, so the hero never shows where it stops */
+/** the city: towers in a grid from just behind the start to the horizon, leaving the avenue itself clear. It runs well
+ * past the edges of the widest view: lower and sparser at the sides, coarser and taller far off (where they show only as
+ * silhouettes in the haze), so no view shows where it stops. Some towers get a narrower crown and the tallest a mast. */
 function cityLayout(): Float32Array {
   const r = rng(20261210)
   const out: number[] = []
-  const cell = 11
-  for (let z = 80; z > -900; z -= cell) {
-    for (let x = -440; x <= 440; x += cell) {
+  const push = (x: number, z: number, w: number, d: number, h: number, seed: number, base: number) =>
+    out.push(x, z, w, d, h, seed, base)
+  for (let z = 80; z > -1750; ) {
+    const far = z < -700
+    const cell = far ? 22 : 11
+    const span = far ? 440 + (-z - 700) * 0.75 : 440
+    for (let x = -Math.floor(span / cell) * cell; x <= span; x += cell) {
       const ax = Math.abs(x)
       if (ax < 16) continue
-      const outer = smoothstep(170, 420, ax)
+      const outer = far ? 0 : smoothstep(170, 420, ax)
       if (r() < 0.12 + outer * 0.25) continue
       const w = cell * (0.55 + r() * 0.35)
       const d = cell * (0.55 + r() * 0.35)
@@ -356,8 +415,19 @@ function cityLayout(): Float32Array {
       const near = smoothstep(80, 18, ax)
       let h = (6 + r() * 20) * (1 - outer * 0.35) + near * (15 + r() * 45)
       if (r() < 0.05) h += 30 + r() * 40
-      out.push(x + (r() - 0.5) * 2, z + (r() - 0.5) * 2, w, d, h, r() * 100)
+      if (far) h = 20 + r() * 50 + (r() < 0.15 ? 40 + r() * 60 : 0)
+      const px = x + (r() - 0.5) * 2, pz = z + (r() - 0.5) * 2
+      const seed = Math.floor(r() * 100)
+      push(px, pz, w, d, h, seed, 0)
+      // a stepped crown on some, and on the tallest a mast with a light
+      if (!far && h > 30 && r() < 0.4) {
+        const k = 0.55 + r() * 0.25
+        const ch = h * (0.12 + r() * 0.2)
+        push(px, pz, w * k, d * k, ch, seed, h)
+        if (h > 75 && r() < 0.6) push(px, pz, 0.6, 0.6, 6 + r() * 10, seed, h + ch)
+      }
     }
+    z -= cell
   }
   return new Float32Array(out)
 }
@@ -439,19 +509,19 @@ export class Scene {
     gl.enableVertexAttribArray(1)
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12)
     const layout = cityLayout()
-    this.cityCount = layout.length / 6
+    this.cityCount = layout.length / 7
     buffer(gl, layout)
     gl.enableVertexAttribArray(2)
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 24, 0)
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 28, 0)
     gl.vertexAttribDivisor(2, 1)
     gl.enableVertexAttribArray(3)
-    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 24, 16)
+    gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 28, 16)
     gl.vertexAttribDivisor(3, 1)
 
     // the ground
     this.groundVao = gl.createVertexArray()!
     gl.bindVertexArray(this.groundVao)
-    buffer(gl, new Float32Array([-700, 200, 700, 200, 700, -1200, -700, 200, 700, -1200, -700, -1200]))
+    buffer(gl, new Float32Array([-1700, 200, 1700, 200, 1700, -2000, -1700, 200, 1700, -2000, -1700, -2000]))
     gl.enableVertexAttribArray(0)
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
 
@@ -550,7 +620,7 @@ export class Scene {
     look[0] += input.pointer[0] * 10 * sway
     const b = basis(eye, look)
     const fov = (aspect < 0.9 ? 62 : 48) * (Math.PI / 180)
-    const proj = perspective(fov, aspect, 0.5, 1500)
+    const proj = perspective(fov, aspect, 1.0, 2600)
     const vp = multiply(proj, view(eye, b))
     const tanY = Math.tan(fov / 2)
 
