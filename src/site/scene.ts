@@ -29,7 +29,8 @@ uniform vec2 u_tan;
 out vec3 v_dir;
 void main() {
   v_dir = u_fwd + a_pos.x * u_tan.x * u_right + a_pos.y * u_tan.y * u_up;
-  gl_Position = vec4(a_pos, 0.0, 1.0);
+  // on the far plane: drawn after the city, the depth test skips every pixel a tower or the ground already covers
+  gl_Position = vec4(a_pos, 1.0, 1.0);
 }`
 
 const SKY_FS = /* glsl */ `#version 300 es
@@ -60,12 +61,18 @@ void main() {
   float bd = dot(d, bandN);
   float band = exp(-bd * bd * 22.0);
   float spine = exp(-bd * bd * 90.0);
-  float n = fbm(d * 3.5);
-  float lanes = smoothstep(0.4, 0.72, fbm(d * 7.0 + 11.0)) * smoothstep(0.0, 0.6, band);
+  // the noise is only worked out where the band can be seen
+  float n = 0.0, lanes = 0.0;
+  if (band * up > 0.01) {
+    n = fbm(d * 3.5);
+    lanes = smoothstep(0.4, 0.72, fbm(d * 7.0 + 11.0)) * smoothstep(0.0, 0.6, band);
+  }
   vec3 haze = mix(vec3(0.11, 0.18, 0.34), vec3(0.3, 0.3, 0.4), spine * 0.6);
   col += haze * band * (0.3 + 0.7 * n) * (1.0 - 0.7 * lanes) * up * 0.6;
-  col += vec3(0.24, 0.12, 0.34) * smoothstep(0.55, 0.85, fbm(d * 2.2 + 5.0)) * band * up * 0.14;
-  col += vec3(0.1, 0.22, 0.3) * smoothstep(0.6, 0.9, fbm(d * 2.6 + 21.0)) * band * up * 0.1;
+  if (band * up > 0.01) {
+    col += vec3(0.24, 0.12, 0.34) * smoothstep(0.55, 0.85, fbm(d * 2.2 + 5.0)) * band * up * 0.14;
+    col += vec3(0.1, 0.22, 0.3) * smoothstep(0.6, 0.9, fbm(d * 2.6 + 21.0)) * band * up * 0.1;
+  }
   // star dust: a great many tiny faint stars, almost all of them inside the band, so it reads as a galaxy
   {
     vec3 g = d * 620.0;
@@ -366,9 +373,8 @@ void main() {
   vec3 glow = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     float a = float(i) * 0.785398;
-    vec2 off = vec2(cos(a), sin(a)) * px * 5.0;
-    vec3 s = texture(u_scene, uv + off).rgb + texture(u_scene, uv + off * 2.4).rgb;
-    glow += max(s - 0.45, 0.0);
+    vec2 off = vec2(cos(a), sin(a)) * px * 8.5;
+    glow += max(texture(u_scene, uv + off).rgb * 2.0 - 0.45, 0.0);
   }
   col += glow * 0.06;
 
@@ -527,6 +533,8 @@ export class Scene {
   private start = performance.now()
   private fade = 1
   calm: boolean
+  /** 0.5 to 1: how much of the full resolution to draw at; the page lowers it on a device that can't keep up */
+  quality = 1
 
   constructor(private canvas: HTMLCanvasElement, calm: boolean) {
     const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" })
@@ -629,7 +637,7 @@ export class Scene {
 
   resize(): void {
     const gl = this.gl
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2) * this.quality
     const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr))
     const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr))
     if (w === this.w && h === this.h) return
@@ -639,7 +647,7 @@ export class Scene {
     this.canvas.height = h
     // the CRT pass magnifies the frame about 1.15× (the curved glass is pulled in to fill the corners), so the frame is
     // drawn that much larger than the screen: it is then scaled down, not up, and stays sharp
-    this.ss = Math.min(1.2, Math.max(1, 1.8 / this.dpr))
+    this.ss = this.quality < 1 ? 1 : Math.min(1.2, Math.max(1, 1.8 / this.dpr))
     this.fw = Math.round(w * this.ss)
     this.fh = Math.round(h * this.ss)
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
@@ -681,8 +689,28 @@ export class Scene {
     gl.viewport(0, 0, this.fw, this.fh)
     gl.disable(gl.BLEND)
 
-    // the sky
-    gl.disable(gl.DEPTH_TEST)
+    // the towers first, then the ground between them, then the sky (front to back, so hidden pixels are skipped)
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthMask(true)
+    gl.clear(gl.DEPTH_BUFFER_BIT)
+    gl.enable(gl.CULL_FACE)
+    gl.useProgram(this.city.p)
+    gl.uniformMatrix4fv(this.city.u("u_vp"), false, vp)
+    gl.uniform3fv(this.city.u("u_eye"), eye)
+    gl.uniform1f(this.city.u("u_time"), t)
+    gl.bindVertexArray(this.cityVao)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, BOX_VERTICES, this.cityCount)
+    gl.disable(gl.CULL_FACE)
+
+    gl.useProgram(this.ground.p)
+    gl.uniformMatrix4fv(this.ground.u("u_vp"), false, vp)
+    gl.uniform3fv(this.ground.u("u_eye"), eye)
+    gl.uniform1f(this.ground.u("u_time"), t)
+    gl.bindVertexArray(this.groundVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+
+    // the sky last of the opaque parts, only where nothing stands in front of it
+    gl.depthFunc(gl.LEQUAL)
     gl.depthMask(false)
     gl.useProgram(this.sky.p)
     gl.uniform3fv(this.sky.u("u_right"), b.right)
@@ -693,26 +721,8 @@ export class Scene {
     gl.uniform1f(this.sky.u("u_dpr"), this.dpr * this.ss)
     gl.bindVertexArray(this.quadVao)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
-
-    // the ground and the towers
-    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LESS)
     gl.depthMask(true)
-    gl.clear(gl.DEPTH_BUFFER_BIT)
-    gl.useProgram(this.ground.p)
-    gl.uniformMatrix4fv(this.ground.u("u_vp"), false, vp)
-    gl.uniform3fv(this.ground.u("u_eye"), eye)
-    gl.uniform1f(this.ground.u("u_time"), t)
-    gl.bindVertexArray(this.groundVao)
-    gl.drawArrays(gl.TRIANGLES, 0, 6)
-
-    gl.enable(gl.CULL_FACE)
-    gl.useProgram(this.city.p)
-    gl.uniformMatrix4fv(this.city.u("u_vp"), false, vp)
-    gl.uniform3fv(this.city.u("u_eye"), eye)
-    gl.uniform1f(this.city.u("u_time"), t)
-    gl.bindVertexArray(this.cityVao)
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, BOX_VERTICES, this.cityCount)
-    gl.disable(gl.CULL_FACE)
 
     // dust, added on
     gl.enable(gl.BLEND)

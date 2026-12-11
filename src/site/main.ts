@@ -171,7 +171,21 @@ let last = performance.now()
 let lastDraw = 0
 let lastCourt = 0
 
+// the scene is drawn at most about 60 times a second (a 120 Hz screen would double the work for little gain), and if
+// a device can't keep up its resolution steps down until it can, and back up when there is room again
+const MIN_FRAME = 12
+let slowFor = 0
+let fastFor = 0
+function govern(interval: number): void {
+  if (!scene || document.hidden || interval > 250) return
+  if (interval > 24) { slowFor += interval; fastFor = 0 } else { fastFor += interval; slowFor = Math.max(0, slowFor - interval) }
+  if (slowFor > 1500 && scene.quality > 0.5) { scene.quality = Math.max(0.5, scene.quality - 0.15); slowFor = 0 }
+  if (fastFor > 6000 && scene.quality < 1) { scene.quality = Math.min(1, scene.quality + 0.1); fastFor = 0 }
+}
+
 function tick(now: number): void {
+  if (now - last < MIN_FRAME) { requestAnimationFrame(tick); return }
+  govern(now - last)
   const dt = Math.min(0.1, (now - last) / 1000)
   last = now
   const y = window.scrollY
@@ -198,7 +212,7 @@ function tick(now: number): void {
     trader.draw(now / 1000)
     scene.updateTexture(1, trader.canvas)
   }
-  if (nba && scene && near(2) && now - lastCourt > 50) {
+  if (nba && scene && near(2) && now - lastCourt > 66) {
     lastCourt = now
     nba.draw(now / 1000)
     scene.updateTexture(2, nba.canvas)
