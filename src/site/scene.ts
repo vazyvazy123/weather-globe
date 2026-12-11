@@ -53,14 +53,32 @@ void main() {
   vec3 d = normalize(v_dir);
   vec3 col = sky(d);
   float up = smoothstep(0.03, 0.3, d.y);
-  // depth: a soft band of haze across the sky like a far galaxy, with darker lanes and a few faint coloured clouds
-  vec3 bandN = normalize(vec3(0.55, 0.35, 0.75));
+  // depth: a soft band of haze across the sky like a far galaxy: brighter and a touch warmer along its spine, cut by
+  // darker dust lanes, with a few faint coloured clouds
+  // tilted so it crosses the sky overhead where the closer looks up
+  vec3 bandN = normalize(vec3(0.9, 0.3, 0.35));
   float bd = dot(d, bandN);
   float band = exp(-bd * bd * 22.0);
+  float spine = exp(-bd * bd * 90.0);
   float n = fbm(d * 3.5);
-  float lanes = smoothstep(0.35, 0.75, fbm(d * 7.0 + 11.0));
-  col += vec3(0.13, 0.2, 0.36) * band * (0.3 + 0.7 * n) * (1.0 - 0.6 * lanes) * up * 0.55;
-  col += vec3(0.22, 0.12, 0.34) * smoothstep(0.55, 0.85, fbm(d * 2.2 + 5.0)) * band * up * 0.12;
+  float lanes = smoothstep(0.4, 0.72, fbm(d * 7.0 + 11.0)) * smoothstep(0.0, 0.6, band);
+  vec3 haze = mix(vec3(0.11, 0.18, 0.34), vec3(0.3, 0.3, 0.4), spine * 0.6);
+  col += haze * band * (0.3 + 0.7 * n) * (1.0 - 0.7 * lanes) * up * 0.6;
+  col += vec3(0.24, 0.12, 0.34) * smoothstep(0.55, 0.85, fbm(d * 2.2 + 5.0)) * band * up * 0.14;
+  col += vec3(0.1, 0.22, 0.3) * smoothstep(0.6, 0.9, fbm(d * 2.6 + 21.0)) * band * up * 0.1;
+  // star dust: a great many tiny faint stars, almost all of them inside the band, so it reads as a galaxy
+  {
+    vec3 g = d * 620.0;
+    vec3 cell = floor(g);
+    float h = h3(cell + 91.3);
+    float density = band * band * 0.3 * (1.0 - 0.7 * lanes) * (0.4 + n);
+    if (h < density) {
+      vec3 at = normalize(cell + 0.3 + 0.4 * h33(cell + 2.9));
+      float r = length(cross(d, at)) / u_pxAng;
+      float size = 0.5 * u_dpr;
+      col += vec3(0.8, 0.88, 1.0) * exp(-r * r / (size * size)) * (0.06 + 0.1 * h3(cell + 4.4)) * up;
+    }
+  }
   // stars in three layers on a grid over the whole sphere (so none bunch up or stretch anywhere), each a soft round
   // point sized in screen pixels: many small and faint, fewer brighter, a handful bright with a little halo. No twinkle.
   float starBoost = 1.0 + band * 1.2;
@@ -79,6 +97,14 @@ void main() {
       float size = (0.55 + fi * 0.45 + k * 0.4) * u_dpr;
       float core = exp(-r * r / (size * size));
       float halo = fi > 1.5 ? exp(-r / (size * 3.0)) * 0.16 : 0.0;
+      // the brightest few catch a faint four-point glint, fixed (no twinkle)
+      if (fi > 1.5 && k < 0.4) {
+        vec3 rt = normalize(cross(at, vec3(0.0, 1.0, 0.0)));
+        vec3 up2 = cross(rt, at);
+        vec2 q = vec2(dot(d - at, rt), dot(d - at, up2)) / u_pxAng;
+        float len = 9.0 * u_dpr;
+        halo += (exp(-abs(q.y) * 1.6 / u_dpr) * exp(-abs(q.x) / len) + exp(-abs(q.x) * 1.6 / u_dpr) * exp(-abs(q.y) / len)) * 0.35;
+      }
       float bright = (0.2 + fi * 0.4) * (0.55 + 0.45 * h3(cell + 5.0));
       float t = h3(cell + 13.0);
       vec3 tint = t < 0.15 ? vec3(1.0, 0.85, 0.7) : (t < 0.3 ? vec3(0.75, 0.85, 1.0) : vec3(0.9, 0.95, 1.0));
@@ -603,7 +629,7 @@ export class Scene {
 
   resize(): void {
     const gl = this.gl
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2)
     const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr))
     const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr))
     if (w === this.w && h === this.h) return
